@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:05.728229+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:46:10.448819+00:00",
+    "coverArtUpdatedAt": "2026-12-01T21:11:22.475827+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:46:10.437902+00:00",
+      "deployedAt": "2026-12-01T21:11:22.464412+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Aim and putt through miniature garden golf courses, navigating obstacles in as few strokes as possible.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:46:10.705Z",
-  "sourceCommit": "89b09141b98b99c05304f7a898dec014d1d16527",
-  "bytesReceived": 1671794,
-  "archiveSha256": "67e0d3b297797d3b58b9c32ce97a717bfd8e7816be748ea08fd6ce8749465794",
+  "publishedAt": "2026-12-01T21:11:22.677Z",
+  "sourceCommit": "3506c9cde162fb0bbf92d6d82d94f4e1b66fc90e",
+  "bytesReceived": 1671891,
+  "archiveSha256": "b3df8628296d182ec22b738ef897e55c96be8ae9e8b250f6a655b539ae6b1a66",
   "indexSha256": "bb5817bd317b5d0c3d1dae57f23d6b04a37ea1798770ea98597b5a8d5a054078",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 1671794,
+    "bytesReceived": 1671891,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
