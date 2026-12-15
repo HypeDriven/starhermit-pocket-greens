@@ -29,7 +29,7 @@ import {
   RoomEnvironment, SRGBColorSpace, SphereGeometry, Vector2, Vector3, renderer, scene, type Material, type Texture,
 } from "starhermit:scene";
 import { ImageData, OffscreenCanvas } from "starhermit:canvas";
-import { Rules, type Course, type State, type Theme } from "./classic.ts";
+import { Rules, type BallEffect, type Course, type State, type Theme } from "./classic.ts";
 import { POLLEN_MAX, SPARK_MAX, type Look } from "./quality.ts";
 
 const PI = Math.PI;
@@ -218,6 +218,10 @@ let pollenSeed: number[][] = [];
 let movers: { def: Course["movers"][number]; mesh: Mesh }[] = [];
 let waterMats: Material[] = [];
 const ballMeshes = new Map<string, Mesh>();
+const ballEffects = new Map<string, BallEffect | undefined>();
+const effectColors = { sticky: 0xf1ac48, ice: 0x81e7fa, cube: 0xec8abe };
+let pickupMeshes: Mesh[] = [];
+let hiddenMesh: Mesh | null = null;
 
 function disposeObject(o: Object3D): void {
   const m = o as Mesh;
@@ -229,9 +233,11 @@ function disposeCourse(): void {
   if (courseGroup) { scene.remove(courseGroup); disposeObject(courseGroup); }
   courseGroup = null;
   flag = null; flagBase = null; pollen = null; movers = []; waterMats = [];
+  pickupMeshes = []; hiddenMesh = null;
   scene.fog = null;
   for (const m of ballMeshes.values()) { scene.remove(m); m.geometry.dispose(); (m.material as Material).dispose(); }
   ballMeshes.clear();
+  ballEffects.clear();
 }
 
 function buildCourse(): void {
@@ -247,6 +253,29 @@ function buildCourse(): void {
   const greenGeo = new BoxGeometry(c.w, 0.3, c.h);
   if (detailed) scaleUV(greenGeo, c.w / 8, c.h / 8);
   add(new Mesh(greenGeo, stdMat({ color: P.green, roughness: 0.95, map: detailed ? mowTex() : null })), false, true).position.set(cx, -0.15, cz);
+  if (c.wind) {
+    const w = Math.hypot(c.wind.x, c.wind.y);
+    if (w > 0) {
+      const x = c.wind.x / w, z = c.wind.y / w;
+      const material = new MeshBasicMaterial({ color: 0xffedbd });
+      const shaft = add(new Mesh(new BoxGeometry(0.86, 0.045, 0.085), material));
+      shaft.position.set(c.start.x, 0.04, c.start.y - 1.2);
+      shaft.rotation.y = -Math.atan2(z, x);
+      const head = add(new Mesh(new ConeGeometry(0.13, 0.34, 8), material));
+      head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), new Vector3(x, 0, z));
+      head.position.set(shaft.position.x + x * 0.51, 0.05, shaft.position.z + z * 0.51);
+    }
+  }
+  for (let i = 1; i < (c.terrain?.length ?? 0); i++) {
+    const a = c.terrain![i - 1]!, b = c.terrain![i]!;
+    const width = b.x - a.x;
+    const rise = b.height - a.height;
+    const colors = a.launch ? 0x79a89a : 0x97bca6;
+    const geometry = new BoxGeometry(Math.hypot(width, rise), 0.16, c.h);
+    const terrace = add(new Mesh(geometry, stdMat({ color: colors, roughness: 0.8 })), false, true);
+    terrace.rotation.z = Math.atan2(rise, width);
+    terrace.position.set((a.x + b.x) / 2, (a.height + b.height) / 2 - 0.066, cz);
+  }
   const roughGeo = new BoxGeometry(c.w + SURROUND * 2, 0.2, c.h + SURROUND * 2);
   if (detailed) scaleUV(roughGeo, (c.w + 3) / 3, (c.h + 3) / 3);
   add(new Mesh(roughGeo, stdMat({ color: P.rough, roughness: 1, map: detailed ? noiseTex("rough", 31, 205, 255, 3) : null })), false, true).position.set(cx, -0.32, cz);
@@ -296,6 +325,31 @@ function buildCourse(): void {
     const geo = z.type === "circle" ? new CylinderGeometry(z.r!, z.r!, 0.06, 40) : new BoxGeometry(w, 0.06, h);
     add(new Mesh(geo, sandMat), false, true).position.set(z.type === "circle" ? z.x : z.x + w / 2, 0.01, z.type === "circle" ? z.y : z.y + h / 2);
   }
+  for (const [zones, color] of [[c.ice, 0xa7e6fb], [c.slide, 0x429aa5]] as const) {
+    for (const z of zones ?? []) {
+      const x = z.x + z.w! / 2;
+      add(new Mesh(new BoxGeometry(z.w!, 0.035, z.h!), stdMat({ color, roughness: 0.25 }))).position.set(x, Rules.groundHeight(c, x) + 0.025, z.y + z.h! / 2);
+    }
+  }
+  if (c.spring) {
+    const { x, y, r } = c.spring;
+    const h = Rules.groundHeight(c, x);
+    const spring = add(new Mesh(new CylinderGeometry(r!, r!, 0.13, 24), stdMat({ color: 0x864eaa })));
+    spring.position.set(x, h + 0.065, y);
+    const rim = add(new Mesh(new RingGeometry(r! * 0.78, r!, 24), new MeshBasicMaterial({ color: 0xffdc70 })));
+    rim.rotation.x = -PI / 2;
+    rim.position.set(x, h + 0.135, y);
+  }
+  for (const p of c.pickups ?? []) {
+    const geometry = p.kind === "cube" ? new BoxGeometry(0.5, 0.5, 0.5) : new DodecahedronGeometry(0.33);
+    const m = add(new Mesh(geometry, new MeshBasicMaterial({ color: effectColors[p.kind] })));
+    m.position.set(p.x, 0.28, p.y);
+    pickupMeshes.push(m);
+  }
+  if (c.hiddenBall) {
+    hiddenMesh = add(new Mesh(new SphereGeometry(0.105, 12, 8), stdMat({ color: 0xc9a863 })));
+    hiddenMesh.position.set(c.hiddenBall.x, 0.105, c.hiddenBall.y);
+  }
 
   const mvMat = stdMat({ color: P.mover, roughness: 0.5 });
   const bandMat = detailed ? stdMat({ color: 0xf4efe2, roughness: 0.4 }) : null;
@@ -309,17 +363,27 @@ function buildCourse(): void {
     movers.push({ def: mv, mesh: m });
   }
 
-  add(new Mesh(new CylinderGeometry(Rules.CUP_R, Rules.CUP_R, 0.05, 32), stdMat({ color: P.cup, roughness: 0.9 }))).position.set(c.cup.x, 0.03, c.cup.y);
-  if (detailed) {
-    const liner = add(new Mesh(new RingGeometry(Rules.CUP_R * 0.84, Rules.CUP_R, 40), stdMat({ color: 0xf2f2ee, roughness: 0.4 })));
-    liner.rotation.x = -PI / 2;
-    liner.position.set(c.cup.x, 0.057, c.cup.y);
+  const targetHeight = Rules.groundHeight(c, c.cup.x);
+  if (c.hoop) {
+    const hoop = add(new Mesh(new RingGeometry(c.hoop.radius, c.hoop.radius + 0.13, 40), new MeshBasicMaterial({ color: 0xf9bf37, side: DoubleSide })));
+    hoop.rotation.y = PI / 2;
+    hoop.position.set(c.cup.x, c.hoop.height, c.cup.y);
+    for (const offset of [-c.hoop.radius, c.hoop.radius]) {
+      add(new Mesh(new CylinderGeometry(0.04, 0.06, c.hoop.height, 12), stdMat({ color: 0xa07838 }))).position.set(c.cup.x, c.hoop.height / 2, c.cup.y + offset);
+    }
+  } else {
+    add(new Mesh(new CylinderGeometry(Rules.CUP_R, Rules.CUP_R, 0.05, 32), stdMat({ color: P.cup, roughness: 0.9 }))).position.set(c.cup.x, targetHeight + 0.03, c.cup.y);
+    if (detailed) {
+      const liner = add(new Mesh(new RingGeometry(Rules.CUP_R * 0.84, Rules.CUP_R, 40), stdMat({ color: 0xf2f2ee, roughness: 0.4 })));
+      liner.rotation.x = -PI / 2;
+      liner.position.set(c.cup.x, targetHeight + 0.057, c.cup.y);
+    }
+    const pole = add(new Mesh(new CylinderGeometry(0.02, 0.02, 1.1, 8), detailed ? stdMat({ color: 0xf0f0f0, roughness: 0.25, metalness: 0.6 }) : stdMat({ color: 0xf0f0f0 })), detailed);
+    pole.position.set(c.cup.x, targetHeight + 0.55, c.cup.y);
+    const flagGeo = new PlaneGeometry(0.42, 0.26, detailed ? 10 : 1, 1);
+    flag = add(new Mesh(flagGeo, new MeshBasicMaterial({ color: highContrast ? 0xffff00 : 0xe64545, side: DoubleSide })));
+    if (detailed) flagBase = Float32Array.from((flagGeo.getAttribute("position") as BufferAttribute).array as Float32Array);
   }
-  const pole = add(new Mesh(new CylinderGeometry(0.02, 0.02, 1.1, 8), detailed ? stdMat({ color: 0xf0f0f0, roughness: 0.25, metalness: 0.6 }) : stdMat({ color: 0xf0f0f0 })), detailed);
-  pole.position.set(c.cup.x, 0.55, c.cup.y);
-  const flagGeo = new PlaneGeometry(0.42, 0.26, detailed ? 10 : 1, 1);
-  flag = add(new Mesh(flagGeo, new MeshBasicMaterial({ color: highContrast ? 0xffff00 : 0xe64545, side: DoubleSide })));
-  if (detailed) flagBase = Float32Array.from((flagGeo.getAttribute("position") as BufferAttribute).array as Float32Array);
 
   if (detailed) buildGarden(g, c, P);
   courseGroup = g;
@@ -466,15 +530,19 @@ function fitShadow(): void {
   cam.updateProjectionMatrix();
 }
 
-function ballMesh(id: string, color: number): Mesh {
+function ballMesh(id: string, color: number, effect = ballEffects.get(id)): Mesh {
   let m = ballMeshes.get(id);
-  if (m) return m;
+  if (m && ballEffects.get(id) === effect) return m;
+  if (m) { scene.remove(m); m.geometry.dispose(); (m.material as Material).dispose(); }
+  ballEffects.set(id, effect);
+  const tint = effect ? effectColors[effect] : color;
   const detailed = !!look?.detailed;
   m = new Mesh(
-    new SphereGeometry(Rules.BALL_R, detailed ? 32 : 24, detailed ? 24 : 18),
+    effect === "cube" ? new BoxGeometry(2 * Rules.BALL_R, 2 * Rules.BALL_R, 2 * Rules.BALL_R)
+      : new SphereGeometry(Rules.BALL_R, detailed ? 32 : 24, detailed ? 24 : 18),
     detailed && look?.budget.material === "physical"
-      ? new MeshPhysicalMaterial({ color, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.12 })
-      : stdMat({ color, roughness: 0.35 }),
+      ? new MeshPhysicalMaterial({ color: tint, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.12 })
+      : stdMat({ color: tint, roughness: 0.35 }),
   );
   m.castShadow = true;
   scene.add(m);
@@ -504,7 +572,7 @@ function frameCamera(): void {
   camera.lookAt(cx, 0, cz);
   if (flag) {
     flag.rotation.y = azimuth;
-    flag.position.set(course.cup.x + 0.21 * Math.cos(azimuth), 0.95, course.cup.y - 0.21 * Math.sin(azimuth));
+    flag.position.set(course.cup.x + 0.21 * Math.cos(azimuth), Rules.groundHeight(course, course.cup.x) + 0.95, course.cup.y - 0.21 * Math.sin(azimuth));
   }
   if (look?.detailed && theme) {
     const diag = Math.hypot(course.w, course.h);
@@ -611,23 +679,32 @@ export function applySnapshot(state: State | null): void {
   lastState = state;
   if (!state || !course) { marker.visible = false; return; }
   state.players.forEach((p, i) => {
-    const m = ballMesh(p.id, PLAYER_COLORS[i % PLAYER_COLORS.length]!);
-    m.position.set(p.ball.x, Rules.BALL_R, p.ball.y);
+    if (p.effect === undefined && ballEffects.get(p.id)) {
+      const previous = ballMeshes.get(p.id)!;
+      scene.remove(previous); previous.geometry.dispose(); (previous.material as Material).dispose();
+      ballMeshes.delete(p.id); ballEffects.delete(p.id);
+    }
+    const m = ballMesh(p.id, PLAYER_COLORS[i % PLAYER_COLORS.length]!, p.effect);
+    m.position.set(p.ball.x, (p.ball.z ?? Rules.groundHeight(course!, p.ball.x)) + Rules.BALL_R, p.ball.y);
     m.visible = !p.holed;
   });
   const me = state.players[state.currentPlayer];
+  pickupMeshes.forEach((mesh, i) => { mesh.visible = !me?.collected?.includes(i); });
+  if (hiddenMesh) hiddenMesh.visible = !me?.foundHidden;
   if (me && state.phase === "aim" && !state.terminal) {
     marker.visible = true;
-    marker.position.set(me.ball.x, 0.02, me.ball.y);
+    marker.position.set(me.ball.x, Rules.groundHeight(course, me.ball.x) + 0.02, me.ball.y);
   } else marker.visible = false;
   shownTick = state.tick;
 }
 /** The rolling ball of the player to play at a trace position (and the movers at its tick). */
-export function placeRolling(state: State, x: number, y: number, tick: number): void {
-  const i = state.currentPlayer;
-  const m = ballMesh(state.players[i]!.id, PLAYER_COLORS[i % PLAYER_COLORS.length]!);
-  m.visible = true;
-  m.position.set(x, Rules.BALL_R, y);
+export function placePeer(id: string, color: number, x: number, y: number, visible: boolean, z?: number): void {
+  const m = ballMesh(id, PLAYER_COLORS[color % PLAYER_COLORS.length]!);
+  m.visible = visible;
+  m.position.set(x, (z ?? (course ? Rules.groundHeight(course, x) : 0)) + Rules.BALL_R, y);
+}
+export function placeRolling(state: State, id: string, x: number, y: number, tick: number, z?: number): void {
+  placePeer(id, Math.max(0, state.players.findIndex((p) => p.id === id)), x, y, true, z);
   marker.visible = false;
   shownTick = tick;
 }
@@ -636,7 +713,9 @@ export function setAim(ball: { x: number; y: number } | null, angle = 0, power =
   if (!ball) { aimArrow.visible = false; return; }
   aimArrow.visible = true;
   const len = 0.6 + (power / 100) * 3.2;
-  aimPos.set([ball.x, 0.1, ball.y, ball.x + Math.cos(angle) * len, 0.1, ball.y + Math.sin(angle) * len]);
+  const endX = ball.x + Math.cos(angle) * len;
+  const y = (x: number): number => (course ? Rules.groundHeight(course, x) : 0) + 0.1;
+  aimPos.set([ball.x, y(ball.x), ball.y, endX, y(endX), ball.y + Math.sin(angle) * len]);
   (aimGeo.getAttribute("position") as BufferAttribute).needsUpdate = true;
   const hue = power < 40 ? 0x4ec96e : power < 75 ? 0xf2c14e : 0xe64545;
   aimMat.color.setHex(highContrast ? 0xffffff : hue);

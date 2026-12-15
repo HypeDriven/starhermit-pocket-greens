@@ -7,13 +7,13 @@ cover=cover.jpg
 # StarHermit engine script game: one package, played natively by the
 # StarHermit client and in browsers by the engine's web runtime. Browsers open
 # launch=index.html, the loader `npm run package` writes (it pins the engine
-# on wiki.starhermit.com by hash; never edit it). Re-run `npm run package`
+# on engine.starhermit.com by hash; never edit it). Re-run `npm run package`
 # after every change and commit index.html + starhermit-files.json.
 launch=index.html
 engine.api=1
 engine.entry=native/main.ts
-engine.version=1.55.0
-engine.minor=55
+engine.version=1.62.0
+engine.minor=62
 engine.pipelines=async
 engine.capabilities=platform,storage,clipboard
 engine.ray_tracing=auto

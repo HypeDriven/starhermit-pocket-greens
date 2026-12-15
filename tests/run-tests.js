@@ -101,6 +101,114 @@ test('movers are a pure function of tick', () => {
 	}
 });
 
+test('crosswind bends a roll without moving a ball after it settles', () => {
+	const windy = CONTENT.PRACTICE.find(h => h.id === 'crosswind');
+	const calm = { ...windy, wind: undefined };
+	const initial = RULES.makeState('wind', windy, ['p1']);
+	const command = { type: 'strike', angle: 0, power: 55, by: 'p1' };
+	const blown = RULES.step(initial, windy, command);
+	const straight = RULES.step(initial, calm, command);
+	assert.ok(blown.trace.at(-1).y < straight.trace.at(-1).y - 0.15);
+	assert.strictEqual(blown.state.phase, 'aim');
+	assert.strictEqual(blown.state.players[0].ball.vy, 0);
+	assert.strictEqual(CONTENT.validateReachable(windy).ok, true);
+});
+
+test('the garden round advances through eighteen distinct holes and sums strokes against par', () => {
+	const holes = CONTENT.GARDEN_ROUND;
+	assert.strictEqual(new Set(holes.map(h => h.id)).size, 18);
+	const session = SESSION.newSession({ seed: 'full-round', holes, players: ['p1'], mode: 'garden-round' });
+	let strokes = 0;
+	let transitions = 0;
+	while (!session.finished && strokes < 300) {
+		const move = SESSION.applyCommand(session, { type: 'strike', angle: Math.PI, power: 5, by: 'p1' });
+		assert.strictEqual(move.error, null);
+		strokes++;
+		transitions += move.events.filter(event => event.type === 'next-hole').length;
+	}
+	assert.strictEqual(transitions, 17);
+	assert.strictEqual(session.result.results[0].holes, 18);
+	assert.strictEqual(session.result.results[0].total, strokes);
+	assert.strictEqual(session.result.perHole.reduce((sum, hole) => sum + hole.par, 0), holes.reduce((sum, hole) => sum + hole.par, 0));
+});
+
+test('the terrace has uphill and downhill surfaces, low-friction ice and a working launch', () => {
+	const terrace = CONTENT.PRACTICE.find(h => h.id === 'frost-terrace');
+	assert.ok(RULES.groundHeight(terrace, 9) > RULES.groundHeight(terrace, 6));
+	assert.ok(RULES.groundHeight(terrace, 13) > RULES.groundHeight(terrace, 16));
+	const roll = (course, angle, power = 100) => RULES.step(RULES.makeState('ice', course, ['p1']), course, { type: 'strike', angle, power });
+	const ramp = roll(terrace, 0);
+	assert.ok(ramp.trace.some(point => point.z > RULES.groundHeight(terrace, point.x) + 0.15));
+	const spring = roll(terrace, Math.PI / 4);
+	assert.ok(spring.events.some(event => event.material === 'spring'));
+	assert.ok(spring.trace.some(point => point.x >= 9 && point.z >= RULES.groundHeight(terrace, point.x)));
+	const strip = { ...terrace, start: { x: 3, y: 3.5 } };
+	const gliding = roll(strip, 0, 35);
+	const plain = roll({ ...strip, ice: [] }, 0, 35);
+	assert.ok(gliding.trace.at(-1).x > plain.trace.at(-1).x + 0.2);
+	const ledge = { ...terrace, start: { x: 9.2, y: 5 } };
+	assert.ok(roll(ledge, 0, 10).trace.at(-1).x > roll({ ...ledge, slide: [] }, 0, 10).trace.at(-1).x + 0.5);
+});
+
+test('hoop scores an airborne crossing and rejects a ground ball under it', () => {
+	const hoop = CONTENT.PRACTICE.find(h => h.id === 'hoop-green');
+	const roll = (course, power) => RULES.step(RULES.makeState('hoop', course, ['p1']), course, { type: 'strike', angle: 0, power });
+	assert.ok(!roll({ ...hoop, spring: undefined }, 90).state.players[0].holed);
+	assert.ok(Array.from({ length: 15 }, (_, i) => roll(hoop, 30 + i * 5)).some(result => result.state.players[0].holed));
+});
+
+test('powerups persist across strokes and the loft club lifts the ball', () => {
+	const clover = CONTENT.PRACTICE.find(h => h.id === 'clover-green');
+	const state = RULES.makeState('clover', clover, ['p1']);
+	for (const pickup of clover.pickups) {
+		const angle = Math.atan2(pickup.y - clover.start.y, pickup.x - clover.start.x);
+		const shot = RULES.step(state, clover, { type: 'strike', angle, power: 34 });
+		assert.strictEqual(shot.state.players[0].effect, pickup.kind);
+		const next = RULES.step(shot.state, clover, { type: 'strike', angle: Math.PI, power: 2 });
+		assert.strictEqual(next.state.players[0].effect, pickup.kind);
+	}
+	const carry = RULES.step(state, clover, { type: 'strike', angle: 0, power: 70, club: 'loft' });
+	assert.ok(carry.trace.some(point => point.z > 0.8));
+	assert.ok(RULES.invalidReason(RULES.makeState('normal', simple, ['p1']), { type: 'strike', angle: 0, power: 50, club: 'loft' }));
+});
+
+test('lucky shot awards a stroke on a make and charges one on a miss, once per hole', () => {
+	const clover = { ...CONTENT.PRACTICE.find(h => h.id === 'clover-green'), pickups: [], cup: { x: 3, y: 5 } };
+	const session = SESSION.newSession({ seed: 'lucky', holes: [clover], players: ['p1'], mode: 'practice' });
+	const command = { type: 'strike', angle: 0, power: 8, lucky: true };
+	const result = SESSION.applyCommand(session, command);
+	assert.ok(result.events.some(event => event.type === 'lucky-bonus'));
+	assert.strictEqual(session.result.results[0].total, 0);
+	const miss = RULES.step(RULES.makeState('miss', clover, ['p1']), clover, { ...command, angle: Math.PI });
+	assert.strictEqual(miss.state.players[0].penalties, 1);
+	assert.ok(RULES.invalidReason(miss.state, command));
+});
+
+test('hard layouts are separate and let players recover a hidden ball', () => {
+	assert.strictEqual(CONTENT.practiceCourse(0, true, {}), simple);
+	assert.strictEqual(CONTENT.practiceCourse(0, false, { j01: 1 }), simple);
+	const hard = CONTENT.practiceCourse(0, true, { j01: 1 });
+	assert.notStrictEqual(hard.id, simple.id);
+	assert.ok(hard.obstacles.length > simple.obstacles.length);
+	assert.deepStrictEqual(CONTENT.validateLegality(hard), []);
+	assert.ok(CONTENT.validateReachable(hard).ok);
+	const angle = Math.atan2(hard.hiddenBall.y - hard.start.y, hard.hiddenBall.x - hard.start.x);
+	const state = RULES.makeState('hunt', hard, ['p1']);
+	const shot = RULES.step(state, hard, { type: 'strike', angle, power: 35 });
+	assert.ok(shot.events.some(event => event.type === 'hidden-ball'));
+	assert.ok(shot.state.players[0].foundHidden);
+});
+
+test('course editor layouts validate, preserve all four pieces, and produce stable course ids', () => {
+	const layout = 'bswk' + CONTENT.EMPTY_LAYOUT.slice(4);
+	const edited = CONTENT.customCourse(layout);
+	assert.deepStrictEqual([edited.walls.length, edited.sand.length, edited.water.length, edited.movers.length], [1, 1, 1, 1]);
+	assert.deepStrictEqual(CONTENT.validateLegality(edited), []);
+	assert.deepStrictEqual(CONTENT.customCourse(layout), edited);
+	assert.strictEqual(CONTENT.customCourse(layout.replace('k', 'X')), null);
+	assert.strictEqual(CONTENT.customCourse(layout + 'b'), null);
+});
+
 test('stroke cap ends the hole', () => {
 	const c = Object.assign({}, simple, { cap: 2 });
 	let st = RULES.makeState('t', c, ['p1']);

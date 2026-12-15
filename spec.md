@@ -1,15 +1,15 @@
 # Pocket Greens — specification
 
-Pocket Greens is turn-based miniature golf in a whimsical garden: aim, set power and hole out in as few
+Pocket Greens is miniature golf in a whimsical garden. Aim, set power and hole out in as few
 strokes as possible across short courses with walls, stone planters, sand, water and moving keepers. It is a
-StarHermit engine **script game** (TypeScript on the host API 1.55), pinned to engine **1.55.0** with
-`engine.minor=55`, played natively by the StarHermit client and in browsers by the engine's web runtime.
+StarHermit engine **script game** (TypeScript on the host API 1.62), pinned to engine **1.62.0** with
+`engine.minor=62`, played natively by the StarHermit client and in browsers by the engine's web runtime.
 
 ## Files
 
 | Path | What it is |
 | --- | --- |
-| `starhermit.txt` | Manifest: entry `native/main.ts`, engine 1.55.0 / minor 31, capabilities `platform,storage,clipboard`, actions and gamepad defaults, `server=score-script.js`. |
+| `starhermit.txt` | Manifest for `native/main.ts`, engine 1.62.0 / API 1.62, input defaults and the score server script. |
 | `js/rules.js` | Deterministic rules and physics (fixed 1/120 s steps, quantized state), legality, scoring, seeded streams. Shared with `server.js` and the node tests. |
 | `js/content.js` | Themes, 12 authored holes, 32 seeded procedural stages (Journey = 44), lessons, challenges, the daily course, validators. |
 | `js/session.js` | Rounds of holes, totals, practice undo, replay envelope, the deterministic practice AI. |
@@ -21,7 +21,7 @@ StarHermit engine **script game** (TypeScript on the host API 1.55), pinned to e
 | `native/quality.ts` | Looks per graphics tier/level. |
 | `native/audio.ts` | Clips and ambience on `starhermit:audio`, sound captions. |
 | `native/platform.ts` | Save, game settings, account, clock, leaderboard posting. |
-| `native/rooms.ts` | Hosted (host-routed) two-player tables. |
+| `native/rooms.ts` | Host-routed daily tables, private group holes, and quick 1v1. |
 | `native/i18n.ts`, `native/style.ts`, `native/classic.ts` | Localization, UI styles (`assets/ui-style.json` from `tools/ui-style.css`), the classic-script loader. |
 | `score-script.js` | Platform server script: range-checks the `vs-par` score and posts it. |
 | `server.js` | Development-only static/rules server (not packaged). |
@@ -37,6 +37,11 @@ StarHermit engine **script game** (TypeScript on the host API 1.55), pinned to e
 - Water: +1 penalty stroke, the ball returns to where it was struck.
 - A hole is capped at double par plus one (the cap counts as the score).
 - Keepers move as a pure function of the simulation tick, so every stroke is replayable.
+- Crosswind pushes a moving ball toward the bank marked on the course. Frost Terrace adds ice, a slide,
+  slopes, a ramp and a spring. Hoop Green scores when the ball passes through the raised ring.
+- Clover Green has three ball pickups. Sticky and frozen balls change friction, and the cube loses extra
+  speed on a bounce. A lucky shot is optional once per hole. Hole it for a one-stroke bonus or miss and add
+  a penalty stroke. The loft club unlocks after finishing three holes and trades longer carry for a wider line.
 - Every stroke resolves synchronously in `js/rules.js` (at most 25 simulated seconds); its trace is then
   played back. Ties: total, holes completed, fewer invalid actions, elapsed time, id.
 
@@ -50,10 +55,14 @@ StarHermit engine **script game** (TypeScript on the host API 1.55), pinned to e
   list (locked stages disabled, best strokes shown with ★). Holing a stage unlocks the next.
 - **Daily Challenge**: one seeded course per UTC day (the date from the platform's clock, `serverNow()`, else
   the device's), par 4.
-- **Practice**: any authored hole, undo (U) and hints, optional deterministic AI opponent.
+- **Practice** offers authored, seeded and specialty holes, undo, hints and an optional deterministic AI.
+  Finish a hole in Journey to unlock its hard layout in Practice. Roll close to its hidden ball to collect it.
+- **18-hole round** plays eighteen consecutive holes for a single score against their combined par.
+- **Course editor** places banks, sand, water and keepers on a five-by-four grid. Play the draft locally or
+  share its course code. The last draft is saved in game settings.
 - **Challenges**: Putter Only (power ≤ 40 %), Two Moves, Speed Green, Thread the Needle (no water), Iron
   Bounce (every stroke touches a wall); judged from the event stream.
-- **Hosted Play** (signed in only): see below.
+- **Hosted Play**, **Private course room**, and **Quick 1v1** require a signed-in StarHermit player.
 
 ## Controls
 
@@ -96,7 +105,7 @@ in the runtime's Options (the Help card lists the current bindings).
 
 ## Graphics
 
-The runtime's Options choose the graphics level. Shadows, GTAO, bloom, grade and AA come from the engine's
+The runtime's Auto and Custom graphics options set the graphics level and effect preferences. Shadows, GTAO, bloom, grade and AA come from the engine's
 `levelSettings()` for the frame's level; `native/quality.ts` maps its tier to the old presets' art: Low (Lambert materials, half-size textures, no shadows, no post, no AA, flat colours), Balanced
 (standard materials, 1024 shadows, bloom, grade, FXAA, reflections from a RoomEnvironment, animated water,
 mowing stripes, wood grain, planter crowns, cup liner, waving flag, the garden: lawn into fog, hedges,
@@ -120,22 +129,21 @@ Volumes and mute are the runtime's Options.
   device and in the account; conflicting copies merge (furthest unlock, best strokes, earliest achievements,
   larger counters, best daily). The browser build's cloud save (slot `game:<slug>`) is adopted once as a
   foreign save, merged and replaced. Guests' old browser localStorage progress cannot migrate.
-- **Game settings** (`settings` storage, synced): captions, palette, completed lessons. The browser build's
+- **Game settings** (`settings` storage, synced): captions, palette, completed lessons and the course editor draft. The browser build's
   per-player settings (`audio`, `graphics`, `controls`, `tutorial`) carry these over once and are removed.
-- **Leaderboard**: signed in, each finished solo round (Journey, Daily, Practice, Challenge; not Learn or
-  hosted) posts strokes minus par to the `vs-par` board through `score-script.js` (a practice session whose
-  socket sends `{type:'result', scores}`); the results card shows the rank.
+- **Leaderboard** posts strokes minus par to `vs-par` for signed-in Journey, Daily, Challenge and standard
+  Practice rounds. The new specialty, hard, editor, 18-hole and simultaneous race modes are unranked.
 - **Achievements** (in the save): First Cup, Course Mechanic, On a Roll, Half the Garden, Century of Putts.
 - **Language**: the runtime's interface language picks one of en-US, en-GB, es-419, es-ES, de-DE, fr-FR,
   fr-CA, pt-BR, it-IT.
 
 ## Hosted play
 
-Signed-in players quick-join an open two-seat room of the game or host one (metadata: today's daily seed);
-the host starts the match on today's daily course. The host runs `js/rules.js`: guests send strike commands,
-the host validates seat (the frame's participant id), turn and legality (idempotent by command id) and
-broadcasts state, events and the roll trace (without the trace above the 8 KB frame cap). A stopped socket
-shows the reason (terms, session expired, table unavailable). Practice vs AI is always offered.
+Hosted Play retains the turn-based daily hole. A private room takes up to four players by join code and lets
+the host select a hole. Quick 1v1 pairs two players and starts on the first garden green. Private and quick
+players putt simultaneously and see the other balls. The host validates strokes and sends the authoritative
+result to the room. Race results put players who finished the hole first, in order of finish time. The lobby
+offers Practice vs AI when no match is available.
 
 ## Determinism and checks
 
@@ -149,11 +157,8 @@ landscape (DPR 3).
 
 ## Known limitations
 
-- Hosted tables are host-routed with no server referee, so they are not recorded (no leaderboard, no room
-  result: the runtime has no client room-result call). The hosted client path is not live-tested here.
-- The browser build's Graphics panel overrides, render-scale and FPS readout are the runtime's Options now;
-  its dead settings (left-handed, hold-to-aim, timing assistance) and the haptics toggle (the runtime's
-  vibration option) are gone.
+- Hosted tables use the room host as referee. Their results stay within the match.
+- Graphics, render scale, frame-rate display and vibration are in the runtime's Options.
 - The old synthesized fallback sounds while a clip loads are not ported (a clip not yet loaded is silent).
 - Practice undo also undoes the AI's last stroke (as before: undo restores the state before the last command).
 
@@ -161,13 +166,13 @@ landscape (DPR 3).
 
 ### Regional interface languages
 
-The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-SG`, `en-HK`, `en-BQ`, `es-CO`, `de-IT`, `fr-IT`, `es-CL`, `es-AR`, `es-EC`, `de-BR`. These reuse the corresponding existing translations in their language family. The runtime can resolve the exact regional tag. Language selection is available from the game’s Options panel or F2 and is saved per player in `ui.language`. Changes apply during play. Additional national, regional and indigenous language packs are only shipped once every English message has a translation with intact placeholders and markup. Complete additional language tables: `nl-BE`, `zh-SG`, `ms-SG`, `zh-HK`, `yue-HK`, `nl-NL`, `fi-FI`, `sv-FI`, `et-EE`, `id-ID`, `ta-SG`, `vi-VN`, `ja-JP`, `lb-BE`, `eu-FR`, `oc-FR`, `sl-IT`, `oc-IT`, `ru-FI`, `eu-ES`, `gl-ES`, `ru-EE`, `su-ID`, `km-VN`, `da-DE`, `co-FR`, `ca-FR`, `fur-IT`, `ca-IT`, `ca-ES`, `bew-ID`.
+The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-SG`, `en-HK`, `en-BQ`, `es-CO`, `de-IT`, `fr-IT`, `es-CL`, `es-AR`, `es-EC`, `de-BR`. These reuse the corresponding existing translations in their language family. The runtime can resolve the exact regional tag. Language selection is available from the game’s Options panel or F2 and is saved per player in `ui.language`. Changes apply during play. Some new course instructions use English fallbacks while translations are pending. Additional language tables: `nl-BE`, `zh-SG`, `ms-SG`, `zh-HK`, `yue-HK`, `nl-NL`, `fi-FI`, `sv-FI`, `et-EE`, `id-ID`, `ta-SG`, `vi-VN`, `ja-JP`, `lb-BE`, `eu-FR`, `oc-FR`, `sl-IT`, `oc-IT`, `ru-FI`, `eu-ES`, `gl-ES`, `ru-EE`, `su-ID`, `km-VN`, `da-DE`, `co-FR`, `ca-FR`, `fur-IT`, `ca-IT`, `ca-ES`, `bew-ID`.
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the integrity-pinned StarHermit 1.62.0 web runtime on WebGPU, with WebGL 2 fallback. Auto and Custom graphics expose device-specific quality with the 1.62 effect budget. Automatic ray-traced shadows are enabled on supported Vulkan devices. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 

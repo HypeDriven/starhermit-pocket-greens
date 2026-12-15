@@ -276,9 +276,69 @@ function validateAll() {
 	return report;
 }
 
+const WIND_GREEN = course('crosswind', {
+	par: 3, theme: 'meadow', mechanics: ['wind'], wind: { x: 0, y: -0.7 },
+	start: { x: 3, y: 6 }, cup: { x: 15, y: 6 },
+});
+const FROST_TERRACE = course('frost-terrace', {
+	par: 4, theme: 'frost', mechanics: ['slope', 'slide', 'jump', 'ice', 'spring'],
+	start: { x: 3, y: 5 }, cup: { x: 14, y: 5 },
+	terrain: [{ x: 6, height: 0 }, { x: 9, height: 0.65, launch: true }, { x: 13, height: 0.65 }, { x: 16, height: 0 }],
+	ice: [rect(2, 2.5, 4, 2)], slide: [rect(9, 4.4, 4, 1.2)], spring: circle(5, 7, 0.85),
+});
+const HOOP_GREEN = course('hoop-green', {
+	par: 3, theme: 'garden', mechanics: ['hoop', 'spring'],
+	start: { x: 3, y: 5 }, cup: { x: 10, y: 5 },
+	spring: circle(6, 5, 0.6), hoop: { height: 0.95, radius: 0.78 },
+});
+const CLOVER_GREEN = course('clover-green', {
+	par: 3, theme: 'garden', mechanics: ['powerups', 'lucky', 'loft'],
+	lucky: true, loft: true,
+	start: { x: 2, y: 5 }, cup: { x: 15, y: 5 },
+	pickups: [{ x: 6, y: 3, kind: 'sticky' }, { x: 6, y: 5, kind: 'ice' }, { x: 6, y: 7, kind: 'cube' }],
+});
+const PRACTICE = [...AUTHORED, WIND_GREEN, FROST_TERRACE, HOOP_GREEN, CLOVER_GREEN];
+const ALL_PRACTICE = [...PRACTICE, ...JOURNEY.slice(AUTHORED.length)];
+const GARDEN_ROUND = [...AUTHORED, WIND_GREEN, ...JOURNEY.slice(AUTHORED.length, AUTHORED.length + 5)];
+
+function hardLayout(source) {
+	const mirror = (zone) => ({ ...zone, y: source.h - zone.y - (zone.h || 0) });
+	const flip = (point) => ({ ...point, y: source.h - point.y });
+	return {
+		...source, id: source.id + '-hard', tutorial: undefined,
+		start: flip(source.start), cup: flip(source.cup),
+		walls: source.walls.map(mirror), sand: source.sand.map(mirror), water: source.water.map(mirror),
+		obstacles: [...source.obstacles.map(mirror), circle(source.w / 2, source.h / 2, 0.72)],
+		movers: source.movers.map((m) => ({ ...flip(m), ...(m.axis === 'y' ? { phase: m.phase + 0.5 } : {}) })),
+		hiddenBall: { x: 1.15, y: source.h - 1.15 },
+	};
+}
+
+function practiceCourse(index, hard, cleared) {
+	const base = ALL_PRACTICE[index];
+	if (!base) return null;
+	return hard && cleared[base.id] > 0 ? hardLayout(base) : base;
+}
+
+const EMPTY_LAYOUT = '....................';
+function customCourse(layout) {
+	if (typeof layout !== 'string' || !/^[.bswk]{20}$/.test(layout)) return null;
+	const result = course('custom-' + RULES.hashStr(layout).toString(36), { theme: 'garden', par: 3, mechanics: ['custom'] });
+	for (let i = 0; i < layout.length; i++) {
+		const x = 5 + i % 5 * 2, y = 2 + Math.floor(i / 5) * 2;
+		switch (layout[i]) {
+			case 'b': result.walls.push(rect(x - 0.64, y - 0.2, 1.28, 0.4)); break;
+			case 's': result.sand.push(circle(x, y, 0.78)); break;
+			case 'w': result.water.push(circle(x, y, 0.78)); break;
+			case 'k': result.movers.push(mover(x, y, 0.32, 'y', 0.63, 3, i / 20)); break;
+		}
+	}
+	return result;
+}
+
 const api = {
 	CONTENT_VERSION, THEMES, getTheme,
-	AUTHORED, JOURNEY, TUTORIALS, CHALLENGES,
+	AUTHORED, JOURNEY, PRACTICE, ALL_PRACTICE, GARDEN_ROUND, practiceCourse, EMPTY_LAYOUT, customCourse, TUTORIALS, CHALLENGES,
 	dailySeed, dailyCourse, generateCourse,
 	validateLegality, validateReachable, validateAll,
 	getLevel(id) { return JOURNEY.find(c => c.id === id) || null; },

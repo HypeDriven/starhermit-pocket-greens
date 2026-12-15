@@ -1,0 +1,32 @@
+# viewport 1366x900
+# Guest route through the editor and the new terrain practice holes.
+until 300 Course editor
+frames 30
+click Course editor
+until 90 Course piece
+frames 10
+click =Empty #1
+until 90 =Bank
+click =Play course
+until 150 Aim and strike
+frames 25
+click =Strike
+frames 20
+key KeyF 1
+frames 20
+key KeyP 1
+until 90 =Paused
+frames 10
+click Leave round
+until 90 =Play course
+frames 10
+click =Back
+until 90 Practice
+frames 10
+click Practice
+until 120 Frost Terrace
+frames 15
+click Frost Terrace
+click =Start
+until 150 Aim and strike
+expect Blue ice and slides keep speed.

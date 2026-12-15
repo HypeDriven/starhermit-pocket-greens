@@ -35,9 +35,9 @@ import * as rooms from "./rooms.ts";
 import { drawScreens } from "./screens.ts";
 import { applyContrast, initStyles } from "./style.ts";
 
-export type ScreenName = "title" | "setup" | "lobby" | "game";
+export type ScreenName = "title" | "setup" | "lobby" | "game" | "editor";
 export type Overlay = "pause" | "settings" | "help" | "results";
-export type Mode = "learn" | "journey" | "daily" | "practice" | "challenge" | "hosted";
+export type Mode = "learn" | "journey" | "daily" | "practice" | "challenge" | "hosted" | "garden-round" | "custom";
 
 const STEP_HZ = 60;
 export const settings = platform.settings;
@@ -60,6 +60,7 @@ export const G = {
   mode: null as Mode | null,
   session: null as Sess | null,
   aim: { angle: 0, power: 50 },
+  shot: { lucky: false, loft: false },
   learn: null as null | { tutorialId: string; step: number; stepText: string },
   lastResults: null as null | { r: SessionResult; headline: string; total: number; parTotal: number; unlocked: string[] },
   vsPar: null as VsPar | null,
@@ -130,9 +131,9 @@ export function playerLabel(id: string): string {
   if (!isOpponent(id)) return T("You");
   return G.mode === "hosted" ? rooms.nameOf(id) : T("AI");
 }
-// i18n: Learn | Journey | Daily Challenge | Practice | Challenge | Hosted match
+// i18n: Learn | Journey | Daily Challenge | Practice | Challenge | Hosted match | 18-hole round | Course editor
 export function modeLabel(): string {
-  const m: Record<string, string> = { learn: "Learn", journey: "Journey", daily: "Daily Challenge", practice: "Practice", challenge: "Challenge", hosted: "Hosted match" };
+  const m: Record<Mode, string> = { learn: "Learn", journey: "Journey", daily: "Daily Challenge", practice: "Practice", challenge: "Challenge", hosted: "Hosted match", "garden-round": "18-hole round", custom: "Course editor" };
   return G.mode && m[G.mode] ? T(m[G.mode]!) : String(G.mode ?? "");
 }
 export function currentCourse(): Course { return G.session!.holes[G.session!.holeIndex]!; }
@@ -143,6 +144,7 @@ export function objectiveText(): string {
   if (!sess) return "Pocket Greens";
   const st = sess.state;
   const me = st.players[st.currentPlayer]!;
+  if (rooms.racing() && st.terminal && !playback) return T("Waiting for the other players to finish");
   if (G.learn) {
     const tut = Content.TUTORIALS.find((x) => x.id === G.learn!.tutorialId)!;
     return T(tut.title) + " — " + T(G.learn.stepText);
@@ -156,14 +158,15 @@ export function canAim(): boolean {
   const sess = G.session;
   if (!sess || G.machine !== "active") return false;
   const st = sess.state;
-  return st.phase === "aim" && !st.terminal && !isOpponent(st.players[st.currentPlayer]!.id);
+  return st.phase === "aim" && !st.terminal && !isOpponent(st.players[st.currentPlayer]!.id) && (G.mode !== "hosted" || !rooms.stopReason());
 }
-export function canUndo(): boolean { return canAim() && G.session!.mode === "practice" && G.session!.undone.length > 0; }
+export function canUndo(): boolean { return canAim() && (G.mode === "practice" || G.mode === "custom") && G.session!.undone.length > 0; }
 
 // ------------------------------------------------------------------ rounds
 export function startRound(mode: Mode, holes: Course[], opts: { players?: string[]; seed?: string; challenge?: Challenge | null } = {}): void {
   transition("preparing");
   G.mode = mode;
+  G.shot = { lucky: false, loft: false };
   if (mode !== "learn") G.learn = null;
   clearTimer(G.countdownTimer);
   clearTimer(G.opponentTimer);
@@ -218,8 +221,13 @@ export function strike(): void {
   const sess = G.session;
   if (!sess || sess.state.phase !== "aim" || !canAim()) return;
   const me = sess.state.players[sess.state.currentPlayer]!;
-  submitStrike({ type: "strike", angle: G.aim.angle, power: G.aim.power, by: me.id });
+  const command: Command = { type: "strike", angle: G.aim.angle, power: G.aim.power, by: me.id };
+  if (G.shot.lucky && currentCourse().lucky && !me.luckyUsed) command.lucky = true;
+  if (G.shot.loft && loftUnlocked() && currentCourse().loft) command.club = "loft";
+  G.shot.lucky = false;
+  submitStrike(command);
 }
+export function loftUnlocked(): boolean { return ProgressDoc.loftUnlocked(platform.progress()); }
 function submitStrike(cmd: Command): void {
   if (G.mode === "hosted") {
     transition("resolving");
@@ -233,6 +241,7 @@ function submitStrike(cmd: Command): void {
 }
 
 /** A stroke's outcome (local, or adopted from the host): animate, then settle. */
+// i18n: Sticky ball | Frozen ball | Cube ball
 export function handleResult(res: { events: GameEvent[]; error: string | null; trace?: TracePoint[] }): void {
   const sess = G.session;
   if (!sess) return;
@@ -246,16 +255,34 @@ export function handleResult(res: { events: GameEvent[]; error: string | null; t
   // only the strike is acknowledged now; bounce and splash fire at their trace positions
   for (const e of res.events) if (e.type === "strike") audio.event(e);
   playTrace(res.trace ?? [], res.events, () => {
-    render.applySnapshot(sess.state);
     let completed = false;
     for (const e of res.events) {
       if (e.type === "holed" || e.type === "capped" || e.type === "round-complete") audio.event(e);
       if (e.type === "hole-summary") announce(holeSummaryText(e), false);
       if (e.type === "next-hole") onNextHole(sess.holes[sess.holeIndex]!);
       if (e.type === "session-complete") completed = true;
+      if (e.player !== localPlayerId()) continue;
+      if (e.type === "powerup") toast(() => T(e.effect === "sticky" ? "Sticky ball" : e.effect === "ice" ? "Frozen ball" : "Cube ball"));
+      if (e.type === "lucky-bonus") toast(() => T("Lucky shot scored a one-stroke bonus"));
+      if (e.type === "lucky-miss") toast(() => T("Lucky shot missed: one penalty stroke"));
+      if (e.type === "hidden-ball") {
+        const doc = platform.progress();
+        const key = "hidden:" + currentCourse().id;
+        if (!doc.achievements[key]) {
+          doc.achievements[key] = platform.nowMs();
+          platform.persist();
+          platform.flush();
+          toast(() => T("Hidden ball found"));
+        }
+      }
     }
+    render.applySnapshot(sess.state);
     checkLearn(res.events);
-    if (completed || sess.state.terminal) { finishRound(); return; }
+    if (completed || sess.state.terminal) {
+      if (rooms.racing()) finishRaceIfReady();
+      else finishRound();
+      return;
+    }
     if (G.machine !== "paused") transition("active");
     afterTurn();
   });
@@ -276,7 +303,11 @@ export function afterTurn(): void {
   const sess = G.session;
   if (!sess || G.machine === "paused") return;
   const st = sess.state;
-  if (st.terminal) { finishRound(); return; }
+  if (st.terminal) {
+    if (rooms.racing()) finishRaceIfReady();
+    else finishRound();
+    return;
+  }
   const me = st.players[st.currentPlayer]!;
   if (isOpponent(me.id)) {
     render.setAim(null);
@@ -300,7 +331,7 @@ export function afterTurn(): void {
 }
 
 // ------------------------------------------------------------------ trace playback (fixed steps)
-interface Playback { trace: TracePoint[]; i: number; clock: number; speed: number; events: GameEvent[]; fireAt: number[]; done: () => void }
+interface Playback { id: string; trace: TracePoint[]; i: number; clock: number; speed: number; events: GameEvent[]; fireAt: number[]; done: () => void }
 let playback: Playback | null = null;
 export const replaying = (): boolean => !!playback;
 function playTrace(trace: TracePoint[], events: GameEvent[], done: () => void): void {
@@ -325,14 +356,16 @@ function playTrace(trace: TracePoint[], events: GameEvent[], done: () => void): 
     fireAt.push(best);
     from = best;
   }
-  playback = { trace, i: 0, clock: 0, speed, events, fireAt, done };
+  const id = events.find((e) => e.type === "strike")?.player ?? localPlayerId();
+  playback = { id, trace, i: 0, clock: 0, speed, events, fireAt, done };
   placePlayback(playback, 0);
 }
 function placePlayback(p: Playback, alpha: number): void {
   const st = G.session?.state;
   if (!st) return;
   const a = p.trace[p.i]!, b = p.trace[Math.min(p.i + 1, p.trace.length - 1)]!;
-  render.placeRolling(st, a.x + (b.x - a.x) * alpha, a.y + (b.y - a.y) * alpha, a.t);
+  const z = a.z === undefined ? undefined : a.z + ((b.z ?? a.z) - a.z) * alpha;
+  render.placeRolling(st, p.id, a.x + (b.x - a.x) * alpha, a.y + (b.y - a.y) * alpha, a.t, z);
 }
 function fireDue(p: Playback, all: boolean): void {
   p.events.forEach((e, k) => {
@@ -368,6 +401,14 @@ function finishPlayback(): void {
 }
 
 // ------------------------------------------------------------------ results and progression
+export function finishRaceIfReady(): void {
+  const sess = G.session;
+  const rows = rooms.raceResults();
+  if (!sess || !rows || playback || !sess.state.terminal) return;
+  sess.result = { reason: "completed", results: rows, challenge: null, perHole: sess.holes.map(({ id, par }) => ({ id, par })) };
+  finishRound();
+}
+
 function finishRound(): void {
   const sess = G.session;
   if (!sess || G.machine === "results") return; // one results card per round
@@ -384,7 +425,7 @@ function finishRound(): void {
     };
   }
   if (!sess.result || !sess.result.results.length) { toast(() => T("Round ended unexpectedly")); leave(); return; }
-  const unlocked = awardProgress(sess);
+  const unlocked = rooms.racing() || G.mode === "custom" ? [] : awardProgress(sess);
   const r = sess.result;
   const mine = r.results.find((x) => x.id === localPlayerId()) ?? r.results[0]!;
   const parTotal = sess.holes.reduce((a, h) => a + h.par, 0);
@@ -396,12 +437,12 @@ function finishRound(): void {
   render.setAim(null);
   openOverlay("results");
   announce(T("{headline}. Total {total}.", { headline: T(headline), total: mine.total }), true);
-  postVsPar(mine.holes ?? 0, mine.total - parTotal);
+  if (!sess.holes.some((hole) => hole.lucky || hole.hoop || hole.terrain || hole.wind || hole.hiddenBall)) postVsPar(mine.holes ?? 0, mine.total - parTotal);
 }
 /** Signed in, every finished solo round (not Learn or hosted tables) posts strokes vs par. */
 function postVsPar(holes: number, vsPar: number): void {
   G.vsPar = null;
-  if (!platform.signedIn() || G.mode === "learn" || G.mode === "hosted" || !(holes > 0)) return;
+  if (!platform.signedIn() || G.mode === "learn" || G.mode === "hosted" || G.mode === "garden-round" || G.mode === "custom" || !(holes > 0)) return;
   const lb: VsPar = { state: "posting" };
   G.vsPar = lb;
   void platform.postVsPar(vsPar).then((r) => {
@@ -476,14 +517,14 @@ export function startLearnNext(): void {
 }
 
 // ------------------------------------------------------------------ setup
-export const setup = { mode: "journey" as "journey" | "daily" | "practice" | "challenge", index: 0, ai: false };
+export const setup = { mode: "journey" as "journey" | "daily" | "practice" | "challenge" | "garden-round", index: 0, ai: false, hard: false, allHoles: false };
 export function openSetup(mode: typeof setup.mode, preset?: number): void {
   transition("mode-select");
   setup.mode = mode;
   if (mode === "journey") {
     const unlocked = platform.progress().journey.unlocked;
     setup.index = preset ?? Math.min(unlocked - 1, Content.JOURNEY.length - 1);
-  } else { setup.index = 0; setup.ai = false; }
+  } else { setup.index = 0; setup.ai = false; setup.hard = false; setup.allHoles = false; }
   if (G.session) { G.session = null; G.learn = null; }
   app.overlays = [];
   showScreen("setup");
@@ -493,7 +534,11 @@ export function setupStart(): void {
   const { mode, index } = setup;
   if (mode === "journey") startRound("journey", [Content.JOURNEY[index]!], {});
   else if (mode === "daily") startRound("daily", [Content.dailyCourse(utcNowMs())], { seed: Content.dailySeed(utcNowMs()) });
-  else if (mode === "practice") startRound("practice", [Content.AUTHORED[index]!], { players: setup.ai ? ["you", "ai"] : ["you"] });
+  else if (mode === "practice") {
+    const course = Content.practiceCourse(index, setup.hard, platform.progress().journey.stars);
+    if (course) startRound("practice", [course], { players: setup.ai ? ["you", "ai"] : ["you"] });
+  }
+  else if (mode === "garden-round") startRound(mode, Content.GARDEN_ROUND);
   else startRound("challenge", [Content.CHALLENGES[index]!.course], { challenge: Content.CHALLENGES[index]! });
 }
 export function setupBack(): void { transition("title"); showTitle(); }
@@ -519,6 +564,7 @@ export function restartHole(): void {
   startRound(G.mode!, [currentCourse()], { players: s.state.players.map((p) => p.id), seed: s.seed, challenge: s.challenge });
 }
 export function leave(): void {
+  const editor = G.mode === "custom";
   app.overlays = [];
   if (G.mode === "hosted") rooms.leave();
   clearTimer(G.countdownTimer);
@@ -530,7 +576,17 @@ export function leave(): void {
   G.lastResults = null;
   G.vsPar = null;
   render.setAim(null);
-  showTitle();
+  if (editor) openEditor();
+  else showTitle();
+}
+export function openEditor(): void {
+  transition("mode-select");
+  previewCustom(Content.customCourse(settings.courseDraft) ?? Content.customCourse(Content.EMPTY_LAYOUT)!);
+  showScreen("editor");
+}
+export function previewCustom(course: Course): void {
+  render.loadCourse(course, Content.getTheme(course.theme));
+  render.applySnapshot(null);
 }
 export function showTitle(): void {
   transition("title");
@@ -549,7 +605,7 @@ export function showTitle(): void {
 // ------------------------------------------------------------------ undo, hint, camera
 export function doUndo(): void {
   const sess = G.session;
-  if (!sess || sess.mode !== "practice") { toast(() => T("Undo is only available in Practice")); return; }
+  if (!sess || (sess.mode !== "practice" && sess.mode !== "custom")) { toast(() => T("Undo is only available in Practice")); return; }
   if (!canAim()) return;
   if (Session.undo(sess)) {
     audio.event({ type: "undo" });
@@ -631,7 +687,7 @@ onAction((e) => {
     if (drag) { drag = null; defaultAim(); return; }
     if (!fresh) return;
     if (top) { closeTop(); return; }
-    if (app.screen === "setup") { setupBack(); return; }
+    if (app.screen === "setup" || app.screen === "editor") { setupBack(); return; }
     if (app.screen === "lobby") { rooms.leaveLobby(); return; }
     if (app.screen === "game" && (G.machine === "active" || G.machine === "resolving" || G.machine === "countdown")) pause();
     return;

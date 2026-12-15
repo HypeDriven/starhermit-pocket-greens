@@ -38,6 +38,23 @@ test('merge keeps the best of both', () => {
   assert.ok(P.same(m, P.merge(m, m)));
 });
 
+test('the loft club unlocks after three holes and stays unlocked after save and merge', () => {
+  const progress = P.blank();
+  const holes = [CONTENT.JOURNEY[0]];
+  for (let n = 1; n <= 3; n++) {
+    P.record(progress, { mode: 'practice', mine: { total: 1, holes: 1, penalties: 0 }, holedAny: true, holes, nowMs: n });
+    assert.equal(P.loftUnlocked(progress), n === 3);
+  }
+  assert.equal(P.loftUnlocked(P.merge(P.parse(JSON.stringify(progress)), P.blank())), true);
+});
+
+test('the editor draft accepts the share-code layout and rejects malformed edits', () => {
+  const layout = 'bswk' + CONTENT.EMPTY_LAYOUT.slice(4);
+  assert.equal(P.checkSetting('courseDraft', layout), layout);
+  assert.equal(P.checkSetting('courseDraft', 'PG1-' + layout), undefined);
+  assert.equal(P.checkSetting('courseDraft', 'x' + layout.slice(1)), undefined);
+});
+
 test('record: a journey stage holed under par unlocks the next and First Cup', () => {
   const p = P.blank();
   const holes = [CONTENT.JOURNEY[0]];

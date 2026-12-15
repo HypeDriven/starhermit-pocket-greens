@@ -2,10 +2,8 @@
 // come from the engine's levelSettings() for the frame's level; the art columns
 // here (the browser build's gfx.js TABLE / BUDGETS) stay keyed by its quality
 // tier, with the burst sparks and pollen motes scaled within the tier by the
-// level's particle budget (at most 2×). The runtime owns the rest of the old
-// Graphics panel: Auto and the level choice, render scale and the pixel-ratio
-// cap, adaptive resolution, the frame-rate limit and readout. The panel's
-// per-category overrides are not offered (Options choose a level).
+// level's particle budget (at most 2×). The runtime's Auto and Custom modes
+// select the base level and apply per-effect reductions when drawing it.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 

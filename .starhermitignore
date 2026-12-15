@@ -4,6 +4,8 @@ tests/
 tools/
 server.js
 spec.md
+todo.md
+publication.json
 coverart.png
 vendor/
 

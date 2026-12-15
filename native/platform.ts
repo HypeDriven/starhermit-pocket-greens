@@ -86,8 +86,8 @@ export function syncState(): "offline" | "saving" | "synced" | "error" {
 export function flush(): void { void saves.flush().catch(() => undefined); }
 
 // --- the game's options ---------------------------------------------------------------
-export interface Settings { captions: boolean; palette: string; lessons: Record<string, boolean> }
-export const settings: Settings = { captions: false, palette: "default", lessons: {} };
+export interface Settings { captions: boolean; palette: string; lessons: Record<string, boolean>; courseDraft: string }
+export const settings: Settings = { captions: false, palette: "default", lessons: {}, courseDraft: "" };
 type Key = keyof Settings;
 function readSetting(key: Key): void {
   let v: JsonValue | undefined;

@@ -31,7 +31,7 @@ import { openLocalizedOptions as __l10nOptions } from "./l10n/menu.ts";
 // wrapping across the bottom) and short landscape (≤ 500 px tall: a
 // slimmer status bar, rails up to 60 %). The course view takes the
 // pull-back drag; the rails and tray take the pointer above it.
-import { clipboard, frame } from "starhermit:engine";
+import { clipboard, frame, quit } from "starhermit:engine";
 import { bindings, primaryPointer } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
@@ -40,9 +40,9 @@ import * as audio from "./audio.ts";
 import { Content, ProgressDoc } from "./classic.ts";
 import { S, T } from "./i18n.ts";
 import {
-  G, app, canAim, canUndo, closeOverlay, coursePointer, currentCourse, doHint, doUndo, isOpponent, keeps, leave, localPlayerId,
-  modeLabel, nextAction, objectiveText, openOverlay, openSetup, pause, playerLabel, replaying, restartHole, resultsNext,
-  resultsRetry, resume, setPower, settings, settingsChanged, setup, setupBack, setupStart, startLearnNext, strike, toast, topOverlay, utcNowMs,
+  G, app, canAim, canUndo, closeOverlay, coursePointer, currentCourse, doHint, doUndo, isOpponent, keeps, leave, localPlayerId, loftUnlocked,
+  modeLabel, nextAction, objectiveText, openEditor, openOverlay, openSetup, pause, playerLabel, previewCustom, replaying, restartHole, resultsNext,
+  resultsRetry, resume, setPower, settings, settingsChanged, setup, setupBack, setupStart, startLearnNext, startRound, strike, toast, topOverlay, utcNowMs,
 } from "./main.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
@@ -126,6 +126,7 @@ function firstFocus(): string | null {
   if (app.screen === "title") return "m-play";
   if (app.screen === "setup") return "setup-start";
   if (app.screen === "lobby") return "lobby-back";
+  if (app.screen === "editor") return "editor-play";
   return null;
 }
 function drawScreensImmediate(): void {
@@ -141,6 +142,7 @@ function drawScreensImmediate(): void {
     render.setView({ x: 0, y: 0, w: f.width, h: f.height }, f.width, f.height);
     if (app.screen === "setup") setupScreen(L);
     else if (app.screen === "lobby") lobbyScreen(L);
+    else if (app.screen === "editor") editorScreen(L);
     else titleScreen(L);
   }
   const top = topOverlay();
@@ -172,6 +174,7 @@ function screenCard(key: string, L: Layout, dim: string, maxW: number, body: (w:
 }
 
 // ------------------------------------------------------------------ title
+let roomCode = "";
 function titleScreen(L: Layout): void {
   const p = platform.progress();
   screenCard("title", L, "screen-title", 544, (w) => {
@@ -184,10 +187,16 @@ function titleScreen(L: Layout): void {
       { id: "m-daily", text: T("Daily Challenge"), sub: T("One shared course per UTC day"), style: ["btn", "btn-menu"], act: () => openSetup("daily") },
       { id: "m-practice", text: T("Practice"), sub: T("Any hole, undo allowed, unranked"), style: ["btn", "btn-menu"], act: () => openSetup("practice") },
       { id: "m-challenge", text: T("Challenges"), sub: T("Constrained goals for mastery"), style: ["btn", "btn-menu"], act: () => openSetup("challenge") },
+      { id: "m-garden-round", text: T("18-hole round"), style: ["btn", "btn-menu"], act: () => openSetup("garden-round") },
+      { id: "m-editor", text: T("Course editor"), style: ["btn", "btn-menu"], act: openEditor },
       { id: "m-settings", text: T("Settings"), style: ["btn", "btn-menu"], act: () => openOverlay("settings") },
     ];
-    if (rooms.available()) items.push({ id: "m-hosted", text: T("Hosted Play"), sub: T("Private match against a friend or AI"), style: ["btn", "btn-menu"], act: rooms.openLobby });
-    if (L.shortLand && w >= 420) {
+    if (rooms.available()) items.push(
+      { id: "m-hosted", text: T("Hosted Play"), style: ["btn", "btn-menu"], act: () => rooms.openLobby() },
+      { id: "m-private", text: T("Private course room"), style: ["btn", "btn-menu"], act: () => rooms.openLobby("private") },
+      { id: "m-quick", text: T("Quick 1v1"), style: ["btn", "btn-menu"], act: () => rooms.openLobby("quick") },
+    );
+    if (w >= 420) {
       const cw = (w - 8) / 2;
       for (let i = 0; i < items.length; i += 2) ui.row(`menu-${i}`, () => { for (const b of items.slice(i, i + 2)) button(b, cw); }, { spacing: 8 });
     } else ui.column("menu", () => { for (const b of items) button(b, w); }, { spacing: 8, width: w });
@@ -196,6 +205,10 @@ function titleScreen(L: Layout): void {
       (p.mastery.bestDaily ? " • " + T("Best daily: {n}", { n: p.mastery.bestDaily }) : ""), w, "body", "title-progress");
     if (platform.signedIn()) para(T("Playing as {name} — progress syncs to your account", { name: platform.displayName() || "…" }), w, "muted", "title-account");
     const acct: Btn[] = [];
+    if (rooms.available()) {
+      roomCode = ui.textField("join-code", roomCode, { maxChars: 24, width: Math.min(w, 220), placeholder: T("Room code") });
+      acct.push({ id: "m-join-room", text: T("Join private room"), disabled: !roomCode.trim(), act: () => rooms.openLobby("private", roomCode.trim()) });
+    }
     if (!platform.signedIn()) acct.push({ id: "m-signin", text: S("signIn"), act: () => { void requestSignIn().catch(() => undefined); } });
     const link = platform.inviteLink();
     if (link) {
@@ -208,17 +221,74 @@ function titleScreen(L: Layout): void {
       });
     }
     if (acct.length) flow("account", acct, w);
+  }, (w) => {
+    button({ id: "m-quit", text: T("Back to StarHermit"), act: quit }, Math.min(w, 220));
   });
 }
 
+const editorTiles = ["b", "s", "w", "k", "."] as const;
+type EditorTile = typeof editorTiles[number];
+let editorTile: EditorTile = "b";
+let shareCode = "";
+// i18n: Bank | Sand | Water | Keeper | Empty
+const tileLabels: Record<EditorTile, string> = { b: "Bank", s: "Sand", w: "Water", k: "Keeper", ".": "Empty" };
+const CODE_PREFIX = "PG1-";
+function editorScreen(L: Layout): void {
+  const layout = settings.courseDraft || Content.EMPTY_LAYOUT;
+  const update = (next: string): void => {
+    const course = Content.customCourse(next);
+    if (!course) { toast(() => T("Invalid course code")); return; }
+    platform.setSetting("courseDraft", next);
+    previewCustom(course);
+  };
+  screenCard("editor", L, "screen", 650, (w) => {
+    ui.style(__l10nStyle("h2")).id("editor-h").heading(T("Course editor"));
+    para(T("Pick a piece and place it on the grid. The tee is on the left and the cup is on the right."), w);
+    const pick = ui.id("editor-piece").select(T("Course piece"), editorTiles.indexOf(editorTile), editorTiles.map((tile) => T(tileLabels[tile])));
+    editorTile = editorTiles[pick] ?? editorTile;
+    for (let row = 0; row < 4; row++) {
+      ui.row(`editor-row-${row}`, () => {
+        for (let col = 0; col < 5; col++) {
+          const i = row * 5 + col;
+          const current = layout[i] as EditorTile;
+          const tile = T(tileLabels[current]);
+          button({ id: `editor-tile-${i}`, text: tile, act: () => update(layout.slice(0, i) + editorTile + layout.slice(i + 1)), selected: current === editorTile }, (w - 16) / 5);
+        }
+      }, { spacing: 4, width: w });
+    }
+    shareCode = ui.textField("editor-code", shareCode, { placeholder: T("Course code"), maxChars: 28, width: Math.min(w, 300) });
+    flow("editor-sharing", [
+      { id: "editor-load", text: T("Load course"), disabled: !shareCode.trim(), act: () => {
+        const code = shareCode.trim();
+        if (code.startsWith(CODE_PREFIX)) update(code.slice(CODE_PREFIX.length));
+        else toast(() => T("Invalid course code"));
+      } },
+      { id: "editor-copy", text: T("Copy course code"), act: () => {
+        shareCode = CODE_PREFIX + layout;
+        try { clipboard.writeText(shareCode); } catch { ui.setFocus("editor-code"); }
+      } },
+    ], w);
+  }, (w) => flow("editor-actions", [
+    { id: "editor-play", text: T("Play course"), style: ["btn", "btn-primary"], act: () => startRound("custom", [Content.customCourse(layout)!]) },
+    { id: "editor-back", text: T("Back"), act: setupBack },
+  ], w));
+}
+
 // ------------------------------------------------------------------ setup
+function courseName(c: typeof Content.PRACTICE[number]): string {
+  if (c.wind) return T("Crosswind");
+  if (c.terrain) return T("Frost Terrace");
+  if (c.hoop) return T("Hoop Green");
+  if (c.lucky) return T("Clover Green");
+  return c.id;
+}
 function bullet(text: string, w: number, id: string, cls = "body"): void {
   ui.row(`${id}-li`, () => { ui.style(__l10nStyle("body")).label("•"); para(text, w - 22, cls, id); }, { spacing: 8, align: "start" });
 }
 function setupScreen(L: Layout): void {
   const p = platform.progress();
   const mode = setup.mode;
-  const titles = { journey: T("Journey"), daily: T("Daily Challenge"), practice: T("Practice"), challenge: T("Challenges") };
+  const titles = { journey: T("Journey"), daily: T("Daily Challenge"), practice: T("Practice"), challenge: T("Challenges"), "garden-round": T("18-hole round") };
   screenCard("setup", L, "screen", 544, (w) => {
     ui.style(__l10nStyle("h2")).id("setup-h").heading(titles[mode]);
     let desc = "", duration = "", players = "1", assists = "", extra = "";
@@ -234,6 +304,10 @@ function setupScreen(L: Layout): void {
     } else if (mode === "practice") {
       desc = T("Any hole, restart and undo freely, deterministic AI opponent optional. Never affects rating.");
       duration = T("As long as you like"); players = T("1 (AI optional)"); assists = T("Undo + hints");
+    } else if (mode === "garden-round") {
+      desc = T("Play eighteen consecutive holes for one score against par.");
+      duration = T("~2 minutes per stage"); assists = T("Hints available");
+      extra = T("par {par}", { par: Content.GARDEN_ROUND.reduce((sum, hole) => sum + hole.par, 0) });
     } else {
       desc = T("Constrained goals: move limits, speed targets, restricted power.");
       duration = T("~1 minute each"); assists = T("None");
@@ -262,8 +336,11 @@ function setupScreen(L: Layout): void {
     } else if (mode === "practice") {
       const ai = ui.id("setup-ai").checkbox(T("AI opponent"), setup.ai);
       if (ai !== setup.ai) { setup.ai = ai; audio.event({ type: "ui" }); }
-      grid("practice-holes", Content.AUTHORED.map((c, i) => ({
-        id: `hole-${c.id}`, text: `${c.id} ${T("par {par}", { par: c.par })}`, style: ["btn-grid"], selected: setup.index === i, act: () => { setup.index = i; },
+      const all = ui.id("setup-all-holes").checkbox(T("Include seeded Journey holes"), setup.allHoles);
+      if (all !== setup.allHoles) { setup.allHoles = all; if (!all && setup.index >= Content.PRACTICE.length) setup.index = 0; }
+      if (p.journey.stars[Content.ALL_PRACTICE[setup.index]!.id]) setup.hard = ui.id("setup-hard").checkbox(T("Hard layout"), setup.hard);
+      grid("practice-holes", (setup.allHoles ? Content.ALL_PRACTICE : Content.PRACTICE).map((c, i) => ({
+        id: `hole-${c.id}`, text: `${courseName(c)} ${T("par {par}", { par: c.par })}`, style: ["btn-grid"], selected: setup.index === i, act: () => { setup.index = i; },
       })), w, 136);
     } else if (mode === "challenge") {
       grid("challenges", Content.CHALLENGES.map((ch, i) => ({
@@ -292,13 +369,23 @@ function grid(label: string, list: Btn[], w: number, min: number): void {
 function lobbyScreen(L: Layout): void {
   const h = rooms.state();
   screenCard("lobby", L, "screen", 544, (w) => {
-    ui.style(__l10nStyle("h2")).id("lobby-h").heading(T("Hosted Match"));
+    ui.style(__l10nStyle("h2")).id("lobby-h").heading(h?.kind === "private" ? T("Private course room") : h?.kind === "quick" ? T("Quick 1v1") : T("Hosted Match"));
     if (!h) return;
     if (h.room) para(T("Room {id}", { id: h.room.id }), w, "muted", "lobby-room");
-    for (const pp of h.participants.slice(0, 2)) bullet(pp.displayName + (pp.id === h.myPid ? " " + T("(you)") : ""), w, `lobby-p-${pp.id}`);
+    if (h.kind === "private" && h.room?.joinCode) {
+      const code = h.room.joinCode;
+      para(T("Room code: {code}", { code }), w, "bold", "lobby-code");
+      button({ id: "lobby-copy", text: T("Copy room code"), act: () => clipboard.writeText(code) });
+    }
+    if (h.kind === "private" && h.isHost && !h.started) {
+      const choices = rooms.courseChoices.map((c) => `${courseName(c)} · ${T("par {par}", { par: c.par })}`);
+      const index = ui.id("room-course").select(T("Course"), h.selection, choices);
+      if (index !== h.selection) rooms.pickCourse(index);
+    }
+    for (const pp of h.participants) bullet(pp.displayName + (pp.id === h.myPid ? " " + T("(you)") : ""), w, `lobby-p-${pp.id}`);
     para(h.status, w, "body", "lobby-status");
     const list: Btn[] = [];
-    if (h.isHost && h.participants.length >= 2 && !h.started) list.push({ id: "lobby-start", text: T("Start match"), style: ["btn", "btn-primary"], act: rooms.hostStart });
+    if (h.kind !== "quick" && h.isHost && h.participants.length >= 2 && !h.started) list.push({ id: "lobby-start", text: T("Start match"), style: ["btn", "btn-primary"], act: rooms.hostStart, disabled: !rooms.readyToStart() });
     list.push({ id: "lobby-practice", text: T("Practice vs AI"), style: h.failed ? ["btn", "btn-primary"] : ["btn"], act: rooms.practiceInstead });
     flow("lobby-actions", list, w);
   }, (w) => { button({ id: "lobby-back", text: T("Leave lobby"), act: rooms.leaveLobby }, Math.min(w, 220)); });
@@ -318,7 +405,7 @@ function gameScreen(L: Layout): void {
   const course = currentCourse();
   const me = st.players[st.currentPlayer]!;
   const mine = st.players.find((x) => x.id === localPlayerId()) ?? me;
-  const tot = sess.totals[mine.id] ?? { strokes: 0, penalties: 0, holes: 0 };
+  const tot = sess.totals[mine.id] ?? { strokes: 0, penalties: 0, holes: 0, bonus: 0 };
   const f = frame();
   const c = colors();
   const topH = lastHeight.get("statusbar") ?? 44;
@@ -351,7 +438,7 @@ function gameScreen(L: Layout): void {
   // ---- status bar
   const stats: [string, string][] = [
     [T("Hole"), `${sess.holeIndex + 1}/${sess.holes.length}`], [T("Par"), String(course.par)],
-    [T("Strokes"), `${me.strokes}${me.penalties ? ` (+${me.penalties})` : ""}`], [T("Total"), String(tot.strokes + tot.penalties)],
+    [T("Strokes"), `${me.strokes}${me.penalties ? ` (+${me.penalties})` : ""}`], [T("Total"), String(tot.strokes + tot.penalties - (tot.bonus ?? 0))],
   ];
   const statItem = ([k, v]: [string, string], i: number): void => {
     ui.row(`stat-${i}`, () => { ui.style(__l10nStyle("stat")).label(k); ui.style(__l10nStyle("stat-b")).id(`stat-v-${i}`).label(v); }, { spacing: 4, align: "center" });
@@ -392,6 +479,11 @@ function gameScreen(L: Layout): void {
   rail("rail-left", L, { x: gap, y: pf.y + gap }, railW, railMaxH, "start", (w) => {
     ui.style(__l10nStyle("rail-h2")).label(T("Progress").toUpperCase());
     para(modeLabel(), w, "body", "rail-mode");
+    if (course.wind) para(T("Wind ↑ toward the far bank"), w, "bold", "rail-wind");
+    if (course.terrain) para(T("Blue ice and slides keep speed. Climb the ramp or use the purple spring."), w, "body", "rail-terrain");
+    if (course.hoop) para(T("Use the purple spring to send the ball through the gold hoop."), w, "body", "rail-hoop");
+    if (course.hiddenBall) para(platform.progress().achievements["hidden:" + course.id] ? T("Hidden ball found") : T("Search the far corner for a hidden ball"), w, "body", "rail-collectible");
+    if (course.pickups) para(T("Roll through a colored pickup to change your ball for this hole."), w, "body", "rail-pickups");
     para(T("Seed: {seed}", { seed: sess.seed }), w, "body", "rail-seed");
     for (const id of Object.keys(sess.totals)) {
       const tt = sess.totals[id]!;
@@ -405,6 +497,14 @@ function gameScreen(L: Layout): void {
     const stop = rooms.stopReason();
     if (G.mode === "hosted" && stop) {
       ui.column("online-notice", () => para(rooms.stopText(stop), w - 22, "body", "online-notice-text"), { style: "online-notice", width: w });
+    }
+    if (G.mode === "practice" && course.lucky && !mine.luckyUsed && canAim()) {
+      G.shot.lucky = ui.id("lucky-shot").checkbox(T("Lucky shot"), G.shot.lucky);
+      if (G.shot.lucky) para(T("Hole out for a one-stroke bonus. A miss adds one penalty stroke."), w, "body", "lucky-rules");
+    }
+    if (G.mode === "practice" && course.loft && canAim()) {
+      if (loftUnlocked()) G.shot.loft = ui.id("loft-club").checkbox(T("Loft club"), G.shot.loft);
+      else para(T("Finish three holes to unlock the loft club."), w, "body", "loft-locked");
     }
     button({ id: "btn-help", text: T("Help"), style: ["btn", ...(L.phone ? ["btn-rail"] : [])], act: () => openOverlay("help") }, w);
     button({ id: "btn-settings", text: T("Settings"), style: ["btn", ...(L.phone ? ["btn-rail"] : [])], act: () => openOverlay("settings") }, w);

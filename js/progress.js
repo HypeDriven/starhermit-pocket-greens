@@ -74,6 +74,7 @@ function merge(remote, local) {
 }
 
 function same(a, b) { return checksum(a) === checksum(b); }
+function loftUnlocked(progress) { return progress.mastery.holesCompleted >= 3; }
 
 function unlock(progress, key, nowMs) {
 	if (progress.achievements[key]) return false;
@@ -135,6 +136,7 @@ const GAME_SETTINGS = { captions: false, palette: 'default', lessons: {} };
 function checkSetting(key, v) {
 	if (key === 'captions') return typeof v === 'boolean' ? v : undefined;
 	if (key === 'palette') return PALETTES.indexOf(v) >= 0 ? v : undefined;
+	if (key === 'courseDraft') return typeof v === 'string' && /^[.bswk]{20}$/.test(v) ? v : undefined;
 	if (key === 'lessons') {
 		if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
 		const out = {};
@@ -159,7 +161,7 @@ function gameSettingsFrom(old) {
 
 const api = {
 	DEFAULT_PROGRESS, ACHIEVEMENTS, LEGACY_KEYS, PALETTES, GAME_SETTINGS,
-	blank, checksum, seal, parse, merge, same, unlock, recordHoleStreak, record,
+	blank, checksum, seal, parse, merge, same, loftUnlocked, unlock, recordHoleStreak, record,
 	checkSetting, gameSettingsFrom,
 };
 

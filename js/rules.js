@@ -154,6 +154,8 @@ function makeState(seed, course, playerIds) {
 		splash: null,      // one-tick event marker for render/audio: {x,y,player}
 		bounce: null,      // one-tick event marker: {x,y,speed,material}
 		terminal: null,    // {reason, results} when the round is complete
+		...(course.lucky ? { luckyEnabled: true } : {}),
+		...(course.loft ? { loftEnabled: true } : {}),
 	};
 }
 
@@ -172,6 +174,8 @@ function invalidReason(state, cmd) {
 			if (cmd.by !== undefined && String(cmd.by) !== me.id) return 'out-of-turn';
 			if (!Number.isFinite(cmd.angle) || !Number.isFinite(cmd.power)) return 'bad-stroke-params';
 			if (cmd.power <= 0 || cmd.power > 100) return 'power-out-of-range';
+			if (cmd.lucky && (!state.luckyEnabled || me.luckyUsed)) return 'unknown-command';
+			if (cmd.club && (cmd.club !== 'loft' || !state.loftEnabled)) return 'unknown-command';
 			return null;
 		}
 		case 'next-hole':
@@ -196,7 +200,7 @@ function legalActions(state) {
 
 function holeScore(state, p) {
 	// strokes taken; holed players keep their count, capped players take the cap
-	return p.holed ? p.strokes + p.penalties : state.cap;
+	return p.holed ? p.strokes + p.penalties - (p.bonus || 0) : state.cap;
 }
 
 function finishRound(state) {
@@ -207,6 +211,7 @@ function finishRound(state) {
 		penalties: p.penalties,
 		invalid: p.invalid,
 		holed: p.holed,
+		...(p.bonus ? { bonus: p.bonus } : {}),
 	}));
 	// Tie order: primary objective (more holes completed = only one hole here, so holed first),
 	// then fewer invalid actions, then lower elapsed time (server-supplied), then stable id.
@@ -224,21 +229,87 @@ function finishRound(state) {
 
 function currentPlayer(state) { return state.players[state.currentPlayer]; }
 
+function groundHeight(course, x) {
+	const terrain = course.terrain;
+	if (!terrain || x <= terrain[0].x) return 0;
+	for (let i = 1; i < terrain.length; i++) {
+		const a = terrain[i - 1], b = terrain[i];
+		if (x <= b.x) return a.height + (b.height - a.height) * (x - a.x) / (b.x - a.x);
+	}
+	return terrain[terrain.length - 1].height;
+}
+
+function holeBall(p, state, course, events) {
+	p.holed = true;
+	p.ball.x = q(course.cup.x); p.ball.y = q(course.cup.y); p.ball.vx = 0; p.ball.vy = 0;
+	if (p.luckyActive) { p.bonus = 1; events.push({ type: 'lucky-bonus', player: p.id }); }
+	events.push({ type: 'holed', player: p.id, strokes: p.strokes + p.penalties, par: state.par });
+	endRoll(state, p, events);
+}
+
 function stepTick(state, course, events) {
 	state.tick += 1;
 	const p = currentPlayer(state);
 	if (!p || p.holed || state.phase !== 'roll') return;
 	const b = p.ball;
+	const eventStart = events.length;
+	const fromX = b.x, fromY = b.y, fromZ = b.z || 0;
+	let onGround = !b.vz && fromZ <= groundHeight(course, b.x) + 0.0001;
 
 	// damping by surface
 	let friction = FRICTION;
 	for (const s of (course.sand || [])) if (inZone(b.x, b.y, s)) { friction = SAND_FRICTION; break; }
+	if (!onGround) friction = 0.08;
+	else if (course.ice?.some((zone) => inZone(b.x, b.y, zone))) friction = 0.12;
+	else if (course.slide?.some((zone) => inZone(b.x, b.y, zone))) friction = 0.28;
+	if (onGround && p.effect === 'sticky') friction = Math.max(friction, 2.0);
+	if (onGround && p.effect === 'ice') friction = Math.min(friction, 0.18);
+	if (onGround && p.effect === 'cube') friction = Math.max(friction, 1.12);
+	if (onGround && course.terrain) {
+		const grade = (groundHeight(course, b.x + 0.01) - groundHeight(course, b.x - 0.01)) / 0.02;
+		b.vx -= grade * 9.8 * DT;
+	}
 	const damp = Math.max(0, 1 - friction * DT);
 	b.vx = q(b.vx * damp);
 	b.vy = q(b.vy * damp);
+	if (course.wind) {
+		// Wind tapers as a ball settles. A resting ball never starts rolling on its own.
+		const push = Math.min(1, Math.hypot(b.vx, b.vy) / 2) * DT;
+		b.vx = q(b.vx + course.wind.x * push);
+		b.vy = q(b.vy + course.wind.y * push);
+	}
 
 	b.x = q(b.x + b.vx * DT);
 	b.y = q(b.y + b.vy * DT);
+	if (course.terrain || course.spring || course.loft) {
+		const ground = groundHeight(course, b.x);
+		const ramp = course.terrain?.some((point) => point.launch && fromX < point.x && b.x >= point.x && b.vx > 2.5);
+		const spring = course.spring && !b.springUsed && inZone(b.x, b.y, course.spring);
+		if (onGround && (ramp || spring)) {
+			if (spring) b.springUsed = true;
+			b.z = q(ground);
+			b.vz = spring ? 5 : q(b.vx * 0.55);
+			if (spring) { b.vx = q(b.vx * 1.12); b.vy = q(b.vy * 1.12); }
+			events.push({ type: 'bounce', x: b.x, y: b.y, material: 'spring' });
+			onGround = false;
+		} else if (!onGround) {
+			b.vz = q((b.vz || 0) - 9.8 * DT);
+			b.z = q(fromZ + b.vz * DT);
+			if (b.z <= ground) { b.z = q(ground); b.vz = 0; onGround = true; }
+		} else b.z = q(ground);
+	}
+	if (onGround && course.pickups) {
+		const index = course.pickups.findIndex((pickup, i) => !p.collected?.includes(i) && Math.hypot(pickup.x - b.x, pickup.y - b.y) <= 0.55);
+		if (index >= 0) {
+			(p.collected ??= []).push(index);
+			p.effect = course.pickups[index].kind;
+			events.push({ type: 'powerup', effect: p.effect, player: p.id, x: b.x, y: b.y });
+		}
+	}
+	if (onGround && course.hiddenBall && !p.foundHidden && Math.hypot(course.hiddenBall.x - b.x, course.hiddenBall.y - b.y) <= 0.46) {
+		p.foundHidden = true;
+		events.push({ type: 'hidden-ball', player: p.id, x: b.x, y: b.y });
+	}
 
 	// outer walls (course bounds)
 	if (b.x < BALL_R) { b.x = BALL_R; b.vx = q(Math.abs(b.vx) * RESTITUTION); events.push({ type: 'bounce', x: b.x, y: b.y, material: 'wall' }); }
@@ -255,13 +326,17 @@ function stepTick(state, course, events) {
 		const mp = moverPos(m, state.tick);
 		if (collideCircle(b, mp.x, mp.y, mp.r)) events.push({ type: 'bounce', x: b.x, y: b.y, material: 'mover' });
 	}
+	if (p.effect === 'cube' && events.length > eventStart && events.slice(eventStart).some((e) => e.type === 'bounce' && e.material !== 'spring')) {
+		b.vx = q(b.vx * 0.7); b.vy = q(b.vy * 0.7);
+	}
 
 	// water: penalty stroke and reset to the last rest position
-	for (const wz of (course.water || [])) {
+	for (const wz of onGround ? (course.water || []) : []) {
 		if (inZone(b.x, b.y, wz)) {
 			p.penalties += 1;
 			events.push({ type: 'splash', x: b.x, y: b.y, player: p.id });
 			b.x = p.lastRest.x; b.y = p.lastRest.y; b.vx = 0; b.vy = 0;
+			if (b.z !== undefined) { b.z = groundHeight(course, b.x); b.vz = 0; }
 			endRoll(state, p, events);
 			return;
 		}
@@ -270,21 +345,29 @@ function stepTick(state, course, events) {
 	// cup capture
 	const cdx = b.x - course.cup.x, cdy = b.y - course.cup.y;
 	const speed = Math.hypot(b.vx, b.vy);
-	if (cdx * cdx + cdy * cdy <= CUP_R * CUP_R && speed <= CAPTURE_SPEED) {
-		p.holed = true;
-		b.x = q(course.cup.x); b.y = q(course.cup.y); b.vx = 0; b.vy = 0;
-		events.push({ type: 'holed', player: p.id, strokes: p.strokes + p.penalties, par: state.par });
-		endRoll(state, p, events);
+	if (course.hoop) {
+		if ((fromX < course.cup.x && b.x >= course.cup.x) || (fromX > course.cup.x && b.x <= course.cup.x)) {
+			const mix = (course.cup.x - fromX) / (b.x - fromX);
+			const y = fromY + (b.y - fromY) * mix - course.cup.y;
+			const z = fromZ + ((b.z || 0) - fromZ) * mix + BALL_R - course.hoop.height;
+			if (Math.hypot(y, z) <= course.hoop.radius - BALL_R) { holeBall(p, state, course, events); return; }
+		}
+	} else if (onGround && cdx * cdx + cdy * cdy <= CUP_R * CUP_R && speed <= CAPTURE_SPEED) {
+		holeBall(p, state, course, events);
 		return;
 	}
 
-	if (speed < STOP_SPEED) { b.vx = 0; b.vy = 0; endRoll(state, p, events); }
+	if (onGround && speed < STOP_SPEED) { b.vx = 0; b.vy = 0; endRoll(state, p, events); }
 }
 
 function endRoll(state, p, events) {
+	if (p.luckyActive) {
+		p.luckyActive = false;
+		if (!p.holed) { p.penalties += 1; events.push({ type: 'lucky-miss', player: p.id }); }
+	}
 	p.lastRest = { x: p.ball.x, y: p.ball.y };
 	if (p.holed) {
-		state.holeResults.push({ id: p.id, strokes: p.strokes, penalties: p.penalties, total: p.strokes + p.penalties });
+		state.holeResults.push({ id: p.id, strokes: p.strokes, penalties: p.penalties, total: holeScore(state, p), ...(p.bonus ? { bonus: p.bonus } : {}) });
 		advanceTurn(state, events);
 		return;
 	}
@@ -330,27 +413,37 @@ function step(state, course, cmd) {
 	if (cmd.type === 'strike') {
 		const p = currentPlayer(next);
 		p.strokes += 1;
+		if (cmd.lucky) { p.luckyActive = true; p.luckyUsed = true; }
 		// quantized authoritative input: milliradian angle, 0.5% power steps
 		const angle = Math.round(cmd.angle * 1000) / 1000;
 		const power = Math.round(cmd.power * 2) / 2;
-		const speed = (power / 100) * MAX_POWER;
+		const speed = (power / 100) * MAX_POWER * (cmd.club === 'loft' ? 1.12 : 1);
 		p.ball.vx = q(Math.cos(angle) * speed);
 		p.ball.vy = q(Math.sin(angle) * speed);
+		if (course.terrain || course.spring || course.loft) {
+			p.ball.z = q(groundHeight(course, p.ball.x)); p.ball.vz = 0; p.ball.springUsed = false;
+			if (cmd.club === 'loft') {
+				p.ball.vz = 1.5 + power * 0.04;
+				p.ball.vy = q(p.ball.vy + Math.cos(angle) * speed * 0.07);
+			}
+		}
 		p.lastRest = { x: p.ball.x, y: p.ball.y };
 		next.phase = 'roll';
 		events.push({ type: 'strike', player: p.id, angle, power });
 		const startTick = next.tick;
 		// trace records the active ball position each tick for deterministic visual playback
-		trace.push({ t: next.tick, x: p.ball.x, y: p.ball.y });
+		const tracePoint = () => ({ t: next.tick, x: p.ball.x, y: p.ball.y, ...(p.ball.z === undefined ? {} : { z: p.ball.z }) });
+		trace.push(tracePoint());
 		while (next.phase === 'roll' && next.tick - startTick < MAX_ROLL_TICKS) {
 			stepTick(next, course, events);
-			trace.push({ t: next.tick, x: p.ball.x, y: p.ball.y });
+			trace.push(tracePoint());
 		}
 		if (next.phase === 'roll') {
 			// bounded-duration guard: force the ball to rest exactly
 			p.ball.vx = 0; p.ball.vy = 0;
+			if (p.ball.z !== undefined) { p.ball.z = groundHeight(course, p.ball.x); p.ball.vz = 0; }
 			endRoll(next, p, events);
-			trace.push({ t: next.tick, x: p.ball.x, y: p.ball.y });
+			trace.push(tracePoint());
 		}
 	}
 	return { state: next, events, error: null, trace };
@@ -360,7 +453,7 @@ const api = {
 	RULES_VERSION, DT, MAX_ROLL_TICKS, STOP_SPEED, CAPTURE_SPEED, BALL_R, CUP_R,
 	MAX_POWER, INVALID_TIME_PENALTY_MS,
 	mulberry32, hashStr, hashState, stableStringify, q, moverPos, inZone,
-	makeState, invalidReason, legalActions, step, holeScore,
+	makeState, invalidReason, legalActions, step, holeScore, groundHeight,
 };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

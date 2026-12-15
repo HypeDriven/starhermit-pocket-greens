@@ -99,6 +99,7 @@ function advanceHole(sess, events) {
 		const t = sess.totals[r.id];
 		if (t.holes <= sess.holeIndex) {
 			t.strokes += r.strokes; t.penalties += r.penalties; t.holes = sess.holeIndex + 1;
+			if (r.bonus) t.bonus = (t.bonus || 0) + r.bonus;
 		}
 	}
 	events.push({ type: 'hole-summary', hole: sess.holeIndex, totals: JSON.parse(JSON.stringify(sess.totals)) });
@@ -108,7 +109,8 @@ function advanceHole(sess, events) {
 		const results = sess.state.players.map(p => {
 			const t = sess.totals[p.id];
 			return {
-				id: p.id, total: t.strokes + t.penalties, strokes: t.strokes, penalties: t.penalties,
+				id: p.id, total: t.strokes + t.penalties - (t.bonus || 0), strokes: t.strokes, penalties: t.penalties,
+				...(t.bonus ? { bonus: t.bonus } : {}),
 				holes: t.holes, invalid: p.invalid, elapsedMs: sess.elapsedMs,
 			};
 		});

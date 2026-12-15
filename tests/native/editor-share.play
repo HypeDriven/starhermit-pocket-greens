@@ -1,0 +1,12 @@
+# viewport 1366x900
+# Course editor: a placed piece is written into the shareable course code.
+until 300 Course editor
+frames 30
+click Course editor
+until 90 Course piece
+frames 10
+click =Empty #1
+until 90 =Bank
+click =Copy course code
+frames 10
+expect PG1-b...................
