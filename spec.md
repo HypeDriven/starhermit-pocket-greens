@@ -2,14 +2,14 @@
 
 Pocket Greens is miniature golf in a whimsical garden. Aim, set power and hole out in as few
 strokes as possible across short courses with walls, stone planters, sand, water and moving keepers. It is a
-StarHermit engine **script game** (TypeScript on the host API 1.62), pinned to engine **1.62.0** with
-`engine.minor=62`, played natively by the StarHermit client and in browsers by the engine's web runtime.
+StarHermit engine **script game** (TypeScript on the host API 1.70), pinned to engine **1.71.0** with
+`engine.minor=70`, played natively by the StarHermit client and in browsers by the engine's web runtime.
 
 ## Files
 
 | Path | What it is |
 | --- | --- |
-| `starhermit.txt` | Manifest for `native/main.ts`, engine 1.62.0 / API 1.62, input defaults and the score server script. |
+| `starhermit.txt` | Manifest for `native/main.ts`, engine 1.71.0 / API 1.70, input defaults and the score server script. |
 | `js/rules.js` | Deterministic rules and physics (fixed 1/120 s steps, quantized state), legality, scoring, seeded streams. Shared with `server.js` and the node tests. |
 | `js/content.js` | Themes, 12 authored holes, 32 seeded procedural stages (Journey = 44), lessons, challenges, the daily course, validators. |
 | `js/session.js` | Rounds of holes, totals, practice undo, replay envelope, the deterministic practice AI. |
@@ -170,9 +170,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.62.0
+## Engine 1.71.0
 
-Browser play uses the integrity-pinned StarHermit 1.62.0 web runtime on WebGPU, with WebGL 2 fallback. Auto and Custom graphics expose device-specific quality with the 1.62 effect budget. Automatic ray-traced shadows are enabled on supported Vulkan devices. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the integrity-pinned StarHermit 1.71.0 web runtime on WebGPU, with WebGL 2 fallback. Auto and Custom graphics expose device-specific quality with the 1.70 effect budget. Automatic ray-traced shadows are enabled on supported Vulkan devices. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
