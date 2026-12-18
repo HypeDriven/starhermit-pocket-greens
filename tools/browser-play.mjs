@@ -130,7 +130,7 @@ for (const v of workshop ? views.slice(0, 1) : views) {
       await waitText('Wind ↑ toward the far bank');
       await shot('crosswind');
     } else {
-      await press(/^Practice\./); await page.waitForTimeout(1500); if (!(await page.getByRole('button', { name: /^Start$/ }).count())) { await press(/^Practice\./); await page.waitForTimeout(3000); } await shot('setup');
+      for (let t = 0; t < 4; t++) { await press(/^Practice\./).catch(() => {}); await page.waitForTimeout(t ? 3000 : 1500); if (await page.getByRole('button', { name: /^Start$/ }).count()) break; } await shot('setup');
       await press(/^Start$/); await page.waitForTimeout(3500); await shot('game');
       if (!v.touch) {
         await key('KeyH'); await key('Space'); await page.waitForTimeout(700); await shot('rolling');
